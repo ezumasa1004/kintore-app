@@ -4038,3 +4038,243 @@ recordDate.value = toDateString(new Date());
 renderPartOptions();
 renderCalendarLegend();
 refreshAll();
+
+// ===== 友達（Firebase） =====
+const firebaseConfig = {
+  apiKey: "AIzaSyBj4X58T1YI2bmtLfU3NyR0Klcs1Xu9U70",
+  authDomain: "kintore-app-600e4.firebaseapp.com",
+  projectId: "kintore-app-600e4",
+  storageBucket: "kintore-app-600e4.firebasestorage.app",
+  messagingSenderId: "232827219482",
+  appId: "1:232827219482:web:e49c8e385363290110eba3",
+};
+
+const friendLoading = document.querySelector("#friend-loading");
+const friendUnavailable = document.querySelector("#friend-unavailable");
+const friendGuest = document.querySelector("#friend-guest");
+const friendMember = document.querySelector("#friend-member");
+const authSwitch = document.querySelector("#friend-auth-switch");
+const authForm = document.querySelector("#friend-auth-form");
+const authNameField = document.querySelector("#friend-name-field");
+const authName = document.querySelector("#friend-name");
+const authEmail = document.querySelector("#friend-email");
+const authPassword = document.querySelector("#friend-password");
+const authNotes = document.querySelector("#friend-signup-notes");
+const authError = document.querySelector("#friend-auth-error");
+const authSubmit = document.querySelector("#friend-auth-submit");
+const authReset = document.querySelector("#friend-reset");
+const nameRow = document.querySelector("#friend-name-row");
+const nameValue = document.querySelector("#friend-name-value");
+const nameForm = document.querySelector("#friend-name-form");
+const nameInput = document.querySelector("#friend-name-input");
+const nameCancel = document.querySelector("#friend-name-cancel");
+const emailValue = document.querySelector("#friend-email-value");
+const logoutButton = document.querySelector("#friend-logout");
+
+let fbAuth = null;       // ログインの係
+let fbDb = null;         // データベースの係
+let currentUser = null;  // ログイン中の人（いなければ null）
+let authReady = false;   // ログイン状態の確認が終わったか
+let authMode = "signup"; // "signup"（新しく登録）か "login"（ログイン）
+
+// --- Firebase を準備する ---
+function initFirebase() {
+  if (typeof firebase === "undefined") {
+    renderFriendView(); // 部品が読み込めなかった
+    return;
+  }
+  firebase.initializeApp(firebaseConfig);
+  fbAuth = firebase.auth();
+  fbAuth.languageCode = "ja"; // パスワード再設定メールを日本語にする
+  fbDb = firebase.firestore();
+
+  // ログイン・ログアウトするたびに呼ばれる
+  fbAuth.onAuthStateChanged((user) => {
+    currentUser = user;
+    authReady = true;
+    renderFriendView();
+    if (user) ensureProfile(user);
+  });
+}
+
+// --- 画面の表示を、ログインの状態に合わせる ---
+function renderFriendView() {
+  const unavailable = !fbAuth;
+  friendUnavailable.hidden = !unavailable;
+  friendLoading.hidden = unavailable || authReady;
+  friendGuest.hidden = unavailable || !authReady || currentUser !== null;
+  friendMember.hidden = unavailable || !authReady || currentUser === null;
+
+  if (currentUser) {
+    nameValue.textContent = currentUser.displayName || "未設定";
+    emailValue.textContent = currentUser.email;
+  }
+}
+
+// --- プロフィール（users/自分のID）がなければ作る ---
+async function ensureProfile(user) {
+  if (!user.displayName) return;
+  try {
+    const ref = fbDb.collection("users").doc(user.uid);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      await ref.set({
+        displayName: user.displayName,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// --- 新しく登録する ---
+async function signUp(name, email, password) {
+  const credential = await fbAuth.createUserWithEmailAndPassword(email, password);
+  const user = credential.user;
+  await user.updateProfile({ displayName: name });
+  await fbDb.collection("users").doc(user.uid).set({
+    displayName: name,
+    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+  });
+}
+
+// --- エラーを日本語にする ---
+function authErrorMessage(error) {
+  const wrong = "メールアドレスかパスワードが違います";
+  const messages = {
+    "auth/email-already-in-use": "このメールアドレスは、すでに登録されています。「ログイン」からログインしてください",
+    "auth/invalid-email": "メールアドレスの形が正しくありません",
+    "auth/weak-password": "パスワードは6文字以上にしてください",
+    "auth/missing-password": "パスワードを入力してください",
+    "auth/invalid-credential": wrong,
+    "auth/invalid-login-credentials": wrong,
+    "auth/wrong-password": wrong,
+    "auth/user-not-found": wrong,
+    "auth/too-many-requests": "失敗が続いたため、しばらく使えません。時間をおいてからお試しください",
+    "auth/network-request-failed": "通信できませんでした。電波のよい場所でお試しください",
+  };
+  return messages[error.code] || "うまくいきませんでした（" + error.code + "）";
+}
+
+function showAuthError(text) {
+  authError.textContent = text;
+  authError.hidden = false;
+}
+
+function hideAuthError() {
+  authError.hidden = true;
+}
+
+// --- 「新しく登録」と「ログイン」を切り替える ---
+function setAuthMode(mode) {
+  authMode = mode;
+  const signup = mode === "signup";
+  authSwitch.querySelectorAll("button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.mode === mode);
+  });
+  authNameField.hidden = !signup;
+  authNotes.hidden = !signup;
+  authReset.hidden = signup;
+  authSubmit.textContent = signup ? "登録する" : "ログイン";
+  authPassword.autocomplete = signup ? "new-password" : "current-password";
+  hideAuthError();
+}
+
+authSwitch.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (button) setAuthMode(button.dataset.mode);
+});
+
+// --- 登録・ログインのボタン ---
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = authName.value.trim();
+  const email = authEmail.value.trim();
+  const password = authPassword.value;
+
+  if (authMode === "signup" && name === "") {
+    showAuthError("表示名を入力してください");
+    return;
+  }
+
+  hideAuthError();
+  authSubmit.disabled = true;
+  try {
+    if (authMode === "signup") {
+      await signUp(name, email, password);
+    } else {
+      await fbAuth.signInWithEmailAndPassword(email, password);
+    }
+    authForm.reset();
+    renderFriendView();
+  } catch (error) {
+    console.error(error);
+    showAuthError(authErrorMessage(error));
+  } finally {
+    authSubmit.disabled = false;
+  }
+});
+
+// --- パスワードを忘れた場合 ---
+authReset.addEventListener("click", async () => {
+  const email = authEmail.value.trim();
+  if (email === "") {
+    showAuthError("先に、上の欄にメールアドレスを入力してください");
+    return;
+  }
+  try {
+    await fbAuth.sendPasswordResetEmail(email);
+    hideAuthError();
+    alert("このメールアドレスが登録されていれば、パスワードを再設定するメールが届きます。\n届かないときは、迷惑メールのフォルダも確認してください。");
+  } catch (error) {
+    showAuthError(authErrorMessage(error));
+  }
+});
+
+// --- 表示名を変える ---
+nameRow.addEventListener("click", () => {
+  nameInput.value = currentUser.displayName || "";
+  nameRow.hidden = true;
+  nameForm.hidden = false;
+  nameInput.focus();
+});
+
+function closeNameForm() {
+  nameForm.hidden = true;
+  nameRow.hidden = false;
+}
+
+nameCancel.addEventListener("click", closeNameForm);
+
+nameForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = nameInput.value.trim();
+  if (name === "") return;
+  try {
+    await currentUser.updateProfile({ displayName: name });
+    await fbDb.collection("users").doc(currentUser.uid).set(
+      {
+        displayName: name,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    closeNameForm();
+    renderFriendView();
+  } catch (error) {
+    console.error(error);
+    alert("保存できませんでした。通信できる場所で、もう一度お試しください。");
+  }
+});
+
+// --- ログアウト ---
+logoutButton.addEventListener("click", async () => {
+  if (!confirm("ログアウトしますか？\niPhoneの中の記録は消えません。")) return;
+  closeNameForm();
+  await fbAuth.signOut();
+});
+
+initFirebase();

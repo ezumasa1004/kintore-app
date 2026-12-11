@@ -16,6 +16,9 @@
   <link rel="stylesheet" href="style.css">
   <script src="lib/chart.umd.js" defer></script>
   <script src="lib/jszip.min.js" defer></script>
+  <script src="lib/firebase-app-compat.js" defer></script>
+  <script src="lib/firebase-auth-compat.js" defer></script>
+  <script src="lib/firebase-firestore-compat.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 
@@ -239,6 +242,92 @@
       </div>
     </section>
 
+    <section id="view-friends" class="view">
+      <!-- 読み込み中 -->
+      <p id="friend-loading" class="settings-footnote">読み込み中…</p>
+
+      <!-- 使えないとき -->
+      <p id="friend-unavailable" class="settings-footnote" hidden>
+        友達の機能を読み込めませんでした。アプリを開き直してください。
+      </p>
+
+      <!-- ログインしていないとき -->
+      <div id="friend-guest" hidden>
+        <div class="card friend-intro">
+          <div class="friend-intro-title">友達と記録を見せ合う</div>
+          <p>アカウントを作ると、友達とトレーニングの記録を見せ合えるようになります。</p>
+          <p class="friend-note">
+            見せるのはトレーニングの記録だけです。メモ・ジム・体重・写真は見せません。<br>
+            使わない場合は、今までどおりログインなしで使えます。
+          </p>
+        </div>
+
+        <div id="friend-auth-switch" class="segmented friend-segmented">
+          <button type="button" data-mode="signup" class="active">新しく登録</button>
+          <button type="button" data-mode="login">ログイン</button>
+        </div>
+
+        <form id="friend-auth-form" class="card">
+          <label id="friend-name-field" class="field">
+            <span>表示名（友達に見える名前・20文字まで）</span>
+            <input id="friend-name" type="text" maxlength="20" placeholder="例：まさ">
+          </label>
+          <label class="field">
+            <span>メールアドレス</span>
+            <input id="friend-email" type="email" autocomplete="email" required>
+          </label>
+          <label class="field">
+            <span>パスワード（6文字以上）</span>
+            <input id="friend-password" type="password" autocomplete="new-password" minlength="6" required>
+          </label>
+
+          <ul id="friend-signup-notes" class="friend-notes">
+            <li>パスワードは暗号化して保存されるため、<strong>開発者にも見えません</strong>。</li>
+            <li><strong>ほかのアプリやサービスと同じパスワードは使わないでください</strong>。</li>
+          </ul>
+
+          <p id="friend-auth-error" class="friend-error" hidden></p>
+          <button type="submit" id="friend-auth-submit" class="btn btn-primary btn-block">登録する</button>
+          <button type="button" id="friend-reset" class="friend-link" hidden>パスワードを忘れた場合</button>
+        </form>
+      </div>
+
+      <!-- ログインしているとき -->
+      <div id="friend-member" hidden>
+        <div class="settings-caption">アカウント</div>
+        <div class="card settings-group">
+          <button type="button" id="friend-name-row" class="settings-row">
+            <span class="settings-label">表示名</span>
+            <span id="friend-name-value" class="friend-row-value"></span>
+          </button>
+
+          <form id="friend-name-form" class="settings-form" hidden>
+            <label class="field">
+              <span>表示名（20文字まで）</span>
+              <input id="friend-name-input" type="text" maxlength="20" required>
+            </label>
+            <div class="form-buttons">
+              <button type="button" id="friend-name-cancel" class="btn btn-secondary">キャンセル</button>
+              <button type="submit" class="btn btn-primary">保存</button>
+            </div>
+          </form>
+
+          <div class="settings-row">
+            <span class="settings-label">メール</span>
+            <span id="friend-email-value" class="friend-row-value"></span>
+          </div>
+        </div>
+
+        <div class="card friend-soon">
+          友達とつながる機能は、次のアップデートから順番に追加します。
+        </div>
+
+        <div class="card settings-group">
+          <button type="button" id="friend-logout" class="settings-row settings-danger">ログアウト</button>
+        </div>
+        <p class="settings-footnote">ログアウトしても、iPhoneの中の記録は消えません。</p>
+      </div>
+    </section>    
     <section id="view-settings" class="view">
       <!-- 種目の管理 -->
       <div class="settings-caption">種目の管理</div>
@@ -473,6 +562,16 @@
         <path d="M7 15l4-4 3 3 5-6" />
       </svg>
       <span class="tab-label">グラフ</span>
+    </button>
+    <button class="tab" data-view="friends">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="9" cy="8" r="3.5"/>
+        <path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/>
+        <circle cx="17" cy="9" r="2.5"/>
+        <path d="M17 14c2.8 0 4.5 2 4.5 5"/>
+      </svg>
+      <span class="tab-label">友達</span>
     </button>
     <button class="tab" data-view="settings">
       <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"

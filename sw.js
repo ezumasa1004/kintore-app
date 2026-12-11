@@ -1,13 +1,12 @@
 // ===== キャッシュの名前（＝アプリのバージョン） =====
 // ⚠️ アプリを更新するときは、必ずこの数字を増やす（v1 → v2 → v3 …）
-const CACHE_NAME = "kintore-v31";
-
-// ===== 更新内容（アップデートのお知らせに表示される） =====
-// ⚠️ アプリを更新するときは、CACHE_NAME と一緒に、ここも必ず書き換える
-// 友達が読んで分かる言葉で、1つの変更を1行ずつ書く
+const CACHE_NAME = "kintore-v32";
 const RELEASE_NOTES = [
-  "アップデートのとき、更新内容が表示されるようになりました",
+  "「友達」タブを追加しました（友達と記録を見せ合う機能の準備です）",
+  "アカウントの登録・ログインができるようになりました。使わない場合は、今までどおりログインなしで使えます",
+  "友達とつながる機能は、次のアップデートから順番に追加します",
 ];
+
 
 // オフラインでも使えるように保存しておくファイル
 const FILES = [
@@ -17,7 +16,10 @@ const FILES = [
   "./app.js",
   "./manifest.json",
   "./lib/chart.umd.js",
-  "./lib/jszip.min.js",   // ← 追加
+  "./lib/jszip.min.js",
+  "./lib/firebase-app-compat.js",       // ← 追加
+  "./lib/firebase-auth-compat.js",      // ← 追加
+  "./lib/firebase-firestore-compat.js", // ← 追加
   "./icons/icon-180.png",
 ];
 
@@ -55,6 +57,7 @@ async function respond(request) {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if (new URL(event.request.url).origin !== self.location.origin) return; // ← 追加
   event.respondWith(respond(event.request));
 });
 

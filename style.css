@@ -2091,3 +2091,86 @@ body.keypad-open main {
   font-size: 15px;
   color: var(--muted);
 }
+
+/* ===== 友達タブ ===== */
+#view-friends .settings-caption:first-child {
+  margin-top: 8px;
+}
+
+.friend-intro-title {
+  margin-bottom: 8px;
+  font-size: 20px;
+  font-weight: bold;
+}
+
+.friend-intro p {
+  margin: 0 0 8px;
+  line-height: 1.6;
+}
+
+.friend-intro .friend-note {
+  margin: 0;
+}
+
+.friend-note,
+.friend-notes {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.friend-segmented {
+  margin-bottom: 12px;
+}
+
+.friend-notes {
+  margin: 0 0 14px;
+  padding-left: 1.2em;
+}
+
+.friend-notes strong {
+  color: var(--text);
+}
+
+/* エラーの文字 */
+.friend-error {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-field);
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* 文字だけのボタン */
+.friend-link {
+  display: block;
+  margin: 0 auto;
+  padding: 8px;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+/* 行の右側の値（長いときは … で省略） */
+.friend-row-value {
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.friend-soon {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.settings-danger {
+  color: var(--danger);
+}
