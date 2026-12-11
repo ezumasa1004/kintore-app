@@ -4049,7 +4049,6 @@ const firebaseConfig = {
   messagingSenderId: "232827219482",
   appId: "1:232827219482:web:e49c8e385363290110eba3",
 };
-
 const friendLoading = document.querySelector("#friend-loading");
 const friendUnavailable = document.querySelector("#friend-unavailable");
 const friendGuest = document.querySelector("#friend-guest");
@@ -4071,12 +4070,35 @@ const nameInput = document.querySelector("#friend-name-input");
 const nameCancel = document.querySelector("#friend-name-cancel");
 const emailValue = document.querySelector("#friend-email-value");
 const logoutButton = document.querySelector("#friend-logout");
+const syncValue = document.querySelector("#friend-sync-value");
+const codeValue = document.querySelector("#friend-code-value");
+const codeCopy = document.querySelector("#friend-code-copy");
+const addForm = document.querySelector("#friend-add-form");
+const addInput = document.querySelector("#friend-add-input");
+const addButton = document.querySelector("#friend-add-button");
+const addMessage = document.querySelector("#friend-add-message");
+const incomingWrap = document.querySelector("#friend-incoming-wrap");
+const incomingList = document.querySelector("#friend-incoming-list");
+const friendCount = document.querySelector("#friend-count");
+const friendList = document.querySelector("#friend-list");
+const outgoingWrap = document.querySelector("#friend-outgoing-wrap");
+const outgoingList = document.querySelector("#friend-outgoing-list");
 
 let fbAuth = null;       // ログインの係
 let fbDb = null;         // データベースの係
 let currentUser = null;  // ログイン中の人（いなければ null）
 let authReady = false;   // ログイン状態の確認が終わったか
 let authMode = "signup"; // "signup"（新しく登録）か "login"（ログイン）
+
+let myFriendCode = null;     // 自分の友達コード
+let friends = [];            // 友達の一覧 [{ uid, name, since }]
+let incomingRequests = [];   // 届いた申請 [{ id, from, fromName }]
+let outgoingRequests = [];   // 送った申請 [{ id, to, toCode }]
+let friendUnsubscribes = []; // 見張りを止めるための関数
+
+function serverTime() {
+  return firebase.firestore.FieldValue.serverTimestamp();
+}
 
 // --- Firebase を準備する ---
 function initFirebase() {
@@ -4093,9 +4115,11 @@ function initFirebase() {
   fbAuth.onAuthStateChanged((user) => {
     currentUser = user;
     authReady = true;
+    stopFriendListeners();
     renderFriendView();
     if (user) {
       ensureProfile(user);
+      startFriendListeners(user);
       scheduleSync(); // ログインしたら、記録の写しを送る
     }
   });
@@ -4112,27 +4136,75 @@ function renderFriendView() {
   if (currentUser) {
     nameValue.textContent = currentUser.displayName || "未設定";
     emailValue.textContent = currentUser.email;
-    emailValue.textContent = currentUser.email;
-    renderSyncStatus(); // ← 追加    
+    renderSyncStatus();
+    renderFriendLists();
   }
 }
 
-// --- プロフィール（users/自分のID）がなければ作る ---
+// --- プロフィールと友達コードがなければ作る ---
 async function ensureProfile(user) {
-  if (!user.displayName) return;
+  if (!user.displayName) return; // 登録の途中（signUp の最後で呼び直す）
   try {
     const ref = fbDb.collection("users").doc(user.uid);
     const snap = await ref.get();
-    if (!snap.exists) {
-      await ref.set({
+    let profile = snap.exists ? snap.data() : null;
+    if (!profile) {
+      profile = {
         displayName: user.displayName,
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      });
+        createdAt: serverTime(),
+        updatedAt: serverTime(),
+      };
+      await ref.set(profile);
+    }
+    if (!profile.friendCode) {
+      profile.friendCode = await createFriendCode(user);
+    }
+    if (currentUser === user) {
+      myFriendCode = profile.friendCode;
+      renderFriendLists();
     }
   } catch (error) {
     console.error(error);
   }
+}
+
+// 8文字のコードを作る（見間違えやすい 0 O 1 I は使わない）
+function randomCode() {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 8; i++) {
+    code += letters[Math.floor(Math.random() * letters.length)];
+  }
+  return code;
+}
+
+// 誰も使っていないコードを探して登録する
+async function createFriendCode(user) {
+  for (let i = 0; i < 5; i++) {
+    const code = randomCode();
+    try {
+      // すでにあるコードだと、ルールで断られる
+      await fbDb.collection("friendCodes").doc(code).set({ uid: user.uid });
+    } catch (error) {
+      continue; // 別のコードで、もう一度
+    }
+    await fbDb.collection("users").doc(user.uid).set(
+      { friendCode: code, updatedAt: serverTime() },
+      { merge: true }
+    );
+    return code;
+  }
+  throw new Error("友達コードを作れませんでした");
+}
+
+// "k7qm-3xpa" → "K7QM3XPA"
+function normalizeCode(text) {
+  return text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// "K7QM3XPA" → "K7QM-3XPA"
+function formatCode(code) {
+  return code.slice(0, 4) + "-" + code.slice(4);
 }
 
 // --- 新しく登録する ---
@@ -4142,9 +4214,10 @@ async function signUp(name, email, password) {
   await user.updateProfile({ displayName: name });
   await fbDb.collection("users").doc(user.uid).set({
     displayName: name,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+    createdAt: serverTime(),
+    updatedAt: serverTime(),
   });
+  ensureProfile(user); // 友達コードを作る
 }
 
 // --- エラーを日本語にする ---
@@ -4262,10 +4335,7 @@ nameForm.addEventListener("submit", async (event) => {
   try {
     await currentUser.updateProfile({ displayName: name });
     await fbDb.collection("users").doc(currentUser.uid).set(
-      {
-        displayName: name,
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      },
+      { displayName: name, updatedAt: serverTime() },
       { merge: true }
     );
     closeNameForm();
@@ -4280,12 +4350,220 @@ nameForm.addEventListener("submit", async (event) => {
 logoutButton.addEventListener("click", async () => {
   if (!confirm("ログアウトしますか？\niPhoneの中の記録は消えません。")) return;
   closeNameForm();
+  stopFriendListeners();
   await fbAuth.signOut();
+});
+
+// ===== 友達 =====
+
+// 友達・申請の変化を見張る（相手が承認すると、すぐ画面に反映される）
+function startFriendListeners(user) {
+  const onError = (error) => console.error(error);
+  const requests = fbDb.collection("friendRequests");
+
+  friendUnsubscribes.push(
+    fbDb.collection("users").doc(user.uid).collection("friends").onSnapshot((snapshot) => {
+      friends = snapshot.docs.map((doc) => ({ uid: doc.id, ...doc.data() }));
+      renderFriendLists();
+    }, onError),
+
+    requests.where("to", "==", user.uid).onSnapshot((snapshot) => {
+      incomingRequests = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      renderFriendLists();
+    }, onError),
+
+    requests.where("from", "==", user.uid).onSnapshot((snapshot) => {
+      outgoingRequests = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      renderFriendLists();
+    }, onError)
+  );
+}
+
+function stopFriendListeners() {
+  friendUnsubscribes.forEach((unsubscribe) => unsubscribe());
+  friendUnsubscribes = [];
+  friends = [];
+  incomingRequests = [];
+  outgoingRequests = [];
+  myFriendCode = null;
+}
+
+// 友達・申請の一覧を表示する
+function renderFriendLists() {
+  if (!currentUser) return;
+  codeValue.textContent = myFriendCode ? formatCode(myFriendCode) : "作成中…";
+  codeCopy.disabled = !myFriendCode;
+
+  // 届いた申請
+  incomingWrap.hidden = incomingRequests.length === 0;
+  incomingList.innerHTML = incomingRequests.map((request) => `
+    <div class="settings-row friend-item">
+      <span class="settings-label">${escapeHtml(request.fromName)}</span>
+      <button type="button" class="btn-small" data-action="decline" data-id="${request.id}">拒否</button>
+      <button type="button" class="btn-small friend-accept" data-action="accept" data-id="${request.id}">承認</button>
+    </div>
+  `).join("");
+
+  // 友達（名前の順）
+  const sorted = [...friends].sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  friendCount.textContent = friends.length;
+  friendList.innerHTML = sorted.length === 0
+    ? `<div class="settings-row friend-empty">まだ友達はいません</div>`
+    : sorted.map((friend) => `
+      <div class="settings-row friend-item">
+        <span class="settings-label">${escapeHtml(friend.name)}</span>
+        <button type="button" class="btn-small" data-action="remove" data-id="${friend.uid}">外す</button>
+      </div>
+    `).join("");
+
+  // 申請中
+  outgoingWrap.hidden = outgoingRequests.length === 0;
+  outgoingList.innerHTML = outgoingRequests.map((request) => `
+    <div class="settings-row friend-item">
+      <span class="settings-label">${formatCode(request.toCode)}<span class="friend-sub">承認待ち</span></span>
+      <button type="button" class="btn-small" data-action="cancel" data-id="${request.id}">取り消す</button>
+    </div>
+  `).join("");
+}
+
+// --- 友達コードをコピー ---
+codeCopy.addEventListener("click", async () => {
+  const text = formatCode(myFriendCode);
+  try {
+    await navigator.clipboard.writeText(text);
+    codeCopy.textContent = "コピーしました";
+    setTimeout(() => (codeCopy.textContent = "コピー"), 1500);
+  } catch (error) {
+    alert("あなたの友達コード：" + text);
+  }
+});
+
+function showAddMessage(text, isError) {
+  addMessage.textContent = text;
+  addMessage.classList.toggle("error", isError);
+  addMessage.hidden = false;
+}
+
+// --- 申請する ---
+addForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const code = normalizeCode(addInput.value);
+  if (code.length !== 8) {
+    showAddMessage("友達コードは8文字です", true);
+    return;
+  }
+  if (code === myFriendCode) {
+    showAddMessage("これは、あなたの友達コードです", true);
+    return;
+  }
+
+  addButton.disabled = true;
+  try {
+    // コードから相手を探す
+    const snap = await fbDb.collection("friendCodes").doc(code).get();
+    if (!snap.exists) {
+      showAddMessage("この友達コードは見つかりません。もう一度確かめてください", true);
+      return;
+    }
+    const target = snap.data().uid;
+
+    if (friends.some((friend) => friend.uid === target)) {
+      showAddMessage("すでに友達です", true);
+      return;
+    }
+    if (outgoingRequests.some((request) => request.to === target)) {
+      showAddMessage("すでに申請しています。相手の承認を待ってください", true);
+      return;
+    }
+    // 相手からも申請が届いていたら、そのまま友達になる
+    const incoming = incomingRequests.find((request) => request.from === target);
+    if (incoming) {
+      await acceptRequest(incoming);
+      addInput.value = "";
+      showAddMessage(incoming.fromName + "さんからも申請が届いていたので、友達になりました", false);
+      return;
+    }
+
+    await fbDb.collection("friendRequests").doc(currentUser.uid + "_" + target).set({
+      from: currentUser.uid,
+      to: target,
+      toCode: code,
+      fromName: currentUser.displayName,
+      createdAt: serverTime(),
+    });
+    addInput.value = "";
+    showAddMessage("申請しました。相手が承認すると友達になります", false);
+  } catch (error) {
+    console.error(error);
+    showAddMessage("申請できませんでした。通信できる場所で、もう一度お試しください", true);
+  } finally {
+    addButton.disabled = false;
+  }
+});
+
+// --- 承認する：お互いの友達一覧に追加して、申請を消す ---
+async function acceptRequest(request) {
+  const me = currentUser.uid;
+  const users = fbDb.collection("users");
+  const batch = fbDb.batch();
+  batch.set(users.doc(me).collection("friends").doc(request.from), {
+    name: request.fromName,
+    since: serverTime(),
+  });
+  batch.set(users.doc(request.from).collection("friends").doc(me), {
+    name: currentUser.displayName,
+    since: serverTime(),
+  });
+  batch.delete(fbDb.collection("friendRequests").doc(request.id));
+  await batch.commit();
+}
+
+// --- 外す：お互いの友達一覧から消す ---
+async function removeFriend(friendUid) {
+  const me = currentUser.uid;
+  const users = fbDb.collection("users");
+  const batch = fbDb.batch();
+  batch.delete(users.doc(me).collection("friends").doc(friendUid));
+  batch.delete(users.doc(friendUid).collection("friends").doc(me));
+  await batch.commit();
+}
+
+// --- 一覧の中のボタン（承認・拒否・取り消す・外す） ---
+friendMember.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const id = button.dataset.id;
+  const action = button.dataset.action;
+
+  button.disabled = true;
+  try {
+    if (action === "accept") {
+      const request = incomingRequests.find((r) => r.id === id);
+      if (request) await acceptRequest(request);
+    } else if (action === "decline") {
+      if (confirm("この申請を拒否しますか？")) {
+        await fbDb.collection("friendRequests").doc(id).delete();
+      }
+    } else if (action === "cancel") {
+      if (confirm("申請を取り消しますか？")) {
+        await fbDb.collection("friendRequests").doc(id).delete();
+      }
+    } else if (action === "remove") {
+      const friend = friends.find((f) => f.uid === id);
+      if (friend && confirm(friend.name + "さんを友達から外しますか？\nお互いの記録が見られなくなります。")) {
+        await removeFriend(id);
+      }
+    }
+  } catch (error) {
+    console.error(error);
+    alert("うまくいきませんでした。通信できる場所で、もう一度お試しください。");
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ===== 記録の写しを送る =====
 const SYNC_KEY = "kintore-sync";
-const syncValue = document.querySelector("#friend-sync-value");
 let syncing = false;   // 送っている途中か
 let syncAgain = false; // 送っている途中に、また変更があったか
 
@@ -4387,10 +4665,7 @@ async function syncRecords() {
         if (task.remove) {
           batch.delete(ref);
         } else {
-          batch.set(ref, {
-            ...JSON.parse(copies[task.id]),
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          });
+          batch.set(ref, { ...JSON.parse(copies[task.id]), updatedAt: serverTime() });
         }
       }
       await batch.commit();

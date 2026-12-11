@@ -294,6 +294,42 @@
 
       <!-- ログインしているとき -->
       <div id="friend-member" hidden>
+        <!-- 自分の友達コード -->
+        <div class="card friend-code-card">
+          <div class="friend-code-label">あなたの友達コード</div>
+          <div id="friend-code-value" class="friend-code">作成中…</div>
+          <button type="button" id="friend-code-copy" class="btn-small">コピー</button>
+          <p class="friend-note">このコードを友達に伝えて、友達のアプリで入力してもらいます。</p>
+        </div>
+
+        <!-- 友達を追加 -->
+        <div class="settings-caption">友達を追加</div>
+        <form id="friend-add-form" class="card">
+          <div class="friend-add-row">
+            <input id="friend-add-input" type="text" maxlength="9" placeholder="友達コード"
+              autocomplete="off" autocapitalize="characters" spellcheck="false">
+            <button type="submit" id="friend-add-button" class="btn btn-primary">申請</button>
+          </div>
+          <p id="friend-add-message" class="friend-message" hidden></p>
+        </form>
+
+        <!-- 届いた申請（あるときだけ表示） -->
+        <div id="friend-incoming-wrap" hidden>
+          <div class="settings-caption">届いた申請</div>
+          <div id="friend-incoming-list" class="card settings-group"></div>
+        </div>
+
+        <!-- 友達 -->
+        <div class="settings-caption">友達（<span id="friend-count">0</span>人）</div>
+        <div id="friend-list" class="card settings-group"></div>
+
+        <!-- 申請中（あるときだけ表示） -->
+        <div id="friend-outgoing-wrap" hidden>
+          <div class="settings-caption">申請中（相手の承認待ち）</div>
+          <div id="friend-outgoing-list" class="card settings-group"></div>
+        </div>
+
+        <!-- アカウント -->
         <div class="settings-caption">アカウント</div>
         <div class="card settings-group">
           <button type="button" id="friend-name-row" class="settings-row">
@@ -318,6 +354,7 @@
           </div>
         </div>
 
+        <!-- 共有 -->
         <div class="settings-caption">共有</div>
         <div class="card settings-group">
           <div class="settings-row">
@@ -329,11 +366,8 @@
           見せるのは、日付・種目・セットだけです。メモ・ジム・体重・写真は送りません。
         </p>
 
-        <div class="card friend-soon">
-          友達とつながる機能は、次のアップデートから順番に追加します。
-        </div>
-
-        <div class="card settings-group">
+        <!-- ログアウト -->
+        <div class="card settings-group friend-logout-group">
           <button type="button" id="friend-logout" class="settings-row settings-danger">ログアウト</button>
         </div>
         <p class="settings-footnote">ログアウトしても、iPhoneの中の記録は消えません。</p>
