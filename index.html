@@ -372,6 +372,23 @@
         </div>
         <p class="settings-footnote">ログアウトしても、iPhoneの中の記録は消えません。</p>
       </div>
+      <!-- 友達の画面 -->
+      <div id="friend-detail" hidden>
+        <button type="button" id="friend-detail-back" class="friend-back">‹ 友達</button>
+        <div id="friend-detail-name" class="friend-detail-name"></div>
+        <div id="friend-detail-last" class="friend-detail-sub"></div>
+
+        <div class="settings-caption">自己ベスト</div>
+        <div id="friend-detail-bests" class="card settings-group"></div>
+
+        <div class="settings-caption">記録</div>
+        <div id="friend-detail-records"></div>
+        <button type="button" id="friend-detail-more" class="btn btn-secondary btn-block" hidden>もっと見る</button>
+
+        <div class="card settings-group friend-logout-group">
+          <button type="button" id="friend-detail-remove" class="settings-row settings-danger">友達から外す</button>
+        </div>
+      </div>      
     </section>    
     <section id="view-settings" class="view">
       <!-- 種目の管理 -->

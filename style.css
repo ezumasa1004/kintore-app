@@ -2264,3 +2264,47 @@ body.keypad-open main {
 .friend-logout-group {
   margin-top: 24px;
 }
+
+/* 友達の画面 */
+.friend-back {
+  margin-bottom: 8px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.friend-detail-name {
+  font-size: 26px;
+  font-weight: bold;
+}
+
+.friend-detail-sub {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.friend-date {
+  margin: 20px 4px 8px;
+  font-size: 15px;
+  font-weight: bold;
+}
+
+.friend-item .part-dot {
+  flex: none;
+}
+
+.friend-best-value {
+  flex: none;
+  color: var(--text);
+}
+
+.friend-chevron {
+  flex: none;
+  font-size: 20px;
+  color: var(--muted);
+}

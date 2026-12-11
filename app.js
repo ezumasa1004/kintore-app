@@ -4083,6 +4083,14 @@ const friendCount = document.querySelector("#friend-count");
 const friendList = document.querySelector("#friend-list");
 const outgoingWrap = document.querySelector("#friend-outgoing-wrap");
 const outgoingList = document.querySelector("#friend-outgoing-list");
+const friendDetail = document.querySelector("#friend-detail");
+const detailBack = document.querySelector("#friend-detail-back");
+const detailName = document.querySelector("#friend-detail-name");
+const detailLast = document.querySelector("#friend-detail-last");
+const detailBests = document.querySelector("#friend-detail-bests");
+const detailRecordList = document.querySelector("#friend-detail-records");
+const detailMore = document.querySelector("#friend-detail-more");
+const detailRemove = document.querySelector("#friend-detail-remove");
 
 let fbAuth = null;       // ログインの係
 let fbDb = null;         // データベースの係
@@ -4092,9 +4100,19 @@ let authMode = "signup"; // "signup"（新しく登録）か "login"（ログイ
 
 let myFriendCode = null;     // 自分の友達コード
 let friends = [];            // 友達の一覧 [{ uid, name, since }]
+let friendProfiles = {};     // 友達のプロフィール { 友達のID: { displayName, bests, lastDate } }
 let incomingRequests = [];   // 届いた申請 [{ id, from, fromName }]
 let outgoingRequests = [];   // 送った申請 [{ id, to, toCode }]
 let friendUnsubscribes = []; // 見張りを止めるための関数
+
+// 友達の画面
+const FRIEND_PAGE = 40;   // 1回に読む記録の数
+let detailUid = null;     // 開いている友達のID（開いていなければ null）
+let detailRecords = [];   // 読んだ記録
+let detailLastDoc = null; // 最後に読んだ記録（続きを読むときに使う）
+let detailHasMore = false;
+let detailLoading = false;
+let detailError = false;
 
 function serverTime() {
   return firebase.firestore.FieldValue.serverTimestamp();
@@ -4128,16 +4146,19 @@ function initFirebase() {
 // --- 画面の表示を、ログインの状態に合わせる ---
 function renderFriendView() {
   const unavailable = !fbAuth;
+  const loggedIn = !unavailable && authReady && currentUser !== null;
   friendUnavailable.hidden = !unavailable;
   friendLoading.hidden = unavailable || authReady;
   friendGuest.hidden = unavailable || !authReady || currentUser !== null;
-  friendMember.hidden = unavailable || !authReady || currentUser === null;
+  friendMember.hidden = !loggedIn || detailUid !== null;
+  friendDetail.hidden = !loggedIn || detailUid === null;
 
   if (currentUser) {
     nameValue.textContent = currentUser.displayName || "未設定";
     emailValue.textContent = currentUser.email;
     renderSyncStatus();
     renderFriendLists();
+    renderFriendDetail();
   }
 }
 
@@ -4364,7 +4385,15 @@ function startFriendListeners(user) {
   friendUnsubscribes.push(
     fbDb.collection("users").doc(user.uid).collection("friends").onSnapshot((snapshot) => {
       friends = snapshot.docs.map((doc) => ({ uid: doc.id, ...doc.data() }));
-      renderFriendLists();
+      // まだ読んでいない友達のプロフィールを読む
+      for (const friend of friends) {
+        if (!(friend.uid in friendProfiles)) loadFriendProfile(friend.uid);
+      }
+      // 開いている友達が外されたら、画面を閉じる
+      if (detailUid !== null && !friends.some((f) => f.uid === detailUid)) {
+        detailUid = null;
+      }
+      renderFriendView();
     }, onError),
 
     requests.where("to", "==", user.uid).onSnapshot((snapshot) => {
@@ -4383,9 +4412,40 @@ function stopFriendListeners() {
   friendUnsubscribes.forEach((unsubscribe) => unsubscribe());
   friendUnsubscribes = [];
   friends = [];
+  friendProfiles = {};
   incomingRequests = [];
   outgoingRequests = [];
   myFriendCode = null;
+  detailUid = null;
+}
+
+// 友達のプロフィール（今の表示名・自己ベスト・最終日）を読む
+async function loadFriendProfile(uid) {
+  friendProfiles[uid] = friendProfiles[uid] || null; // 読み込み中の印
+  try {
+    const snap = await fbDb.collection("users").doc(uid).get();
+    if (snap.exists) friendProfiles[uid] = snap.data();
+  } catch (error) {
+    console.error(error);
+  }
+  renderFriendLists();
+  if (detailUid === uid) renderFriendDetail();
+}
+
+// 友達の表示名（プロフィールが読めていなければ、友達になったときの名前）
+function friendDisplayName(friend) {
+  const profile = friendProfiles[friend.uid];
+  return (profile && profile.displayName) || friend.name;
+}
+
+// "2026-12-10" → 「昨日」など
+function lastDateText(date) {
+  const days = daysBetween(date, toDateString(new Date()));
+  if (days <= 0) return "今日";
+  if (days === 1) return "昨日";
+  if (days === 2) return "一昨日";
+  if (days < 7) return days + "日前";
+  return formatShortDate(date);
 }
 
 // 友達・申請の一覧を表示する
@@ -4405,16 +4465,23 @@ function renderFriendLists() {
   `).join("");
 
   // 友達（名前の順）
-  const sorted = [...friends].sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  const sorted = [...friends].sort((a, b) =>
+    friendDisplayName(a).localeCompare(friendDisplayName(b), "ja")
+  );
   friendCount.textContent = friends.length;
   friendList.innerHTML = sorted.length === 0
     ? `<div class="settings-row friend-empty">まだ友達はいません</div>`
-    : sorted.map((friend) => `
-      <div class="settings-row friend-item">
-        <span class="settings-label">${escapeHtml(friend.name)}</span>
-        <button type="button" class="btn-small" data-action="remove" data-id="${friend.uid}">外す</button>
-      </div>
-    `).join("");
+    : sorted.map((friend) => {
+      const profile = friendProfiles[friend.uid];
+      const last = profile && profile.lastDate
+        ? `<span class="friend-sub">最終：${lastDateText(profile.lastDate)}</span>`
+        : "";
+      return `
+        <button type="button" class="settings-row friend-item" data-action="open" data-id="${friend.uid}">
+          <span class="settings-label">${escapeHtml(friendDisplayName(friend))}${last}</span>
+          <span class="friend-chevron">›</span>
+        </button>`;
+    }).join("");
 
   // 申請中
   outgoingWrap.hidden = outgoingRequests.length === 0;
@@ -4528,12 +4595,17 @@ async function removeFriend(friendUid) {
   await batch.commit();
 }
 
-// --- 一覧の中のボタン（承認・拒否・取り消す・外す） ---
+// --- 一覧の中のボタン（開く・承認・拒否・取り消す） ---
 friendMember.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   const id = button.dataset.id;
   const action = button.dataset.action;
+
+  if (action === "open") {
+    openFriendDetail(id);
+    return;
+  }
 
   button.disabled = true;
   try {
@@ -4548,11 +4620,6 @@ friendMember.addEventListener("click", async (event) => {
       if (confirm("申請を取り消しますか？")) {
         await fbDb.collection("friendRequests").doc(id).delete();
       }
-    } else if (action === "remove") {
-      const friend = friends.find((f) => f.uid === id);
-      if (friend && confirm(friend.name + "さんを友達から外しますか？\nお互いの記録が見られなくなります。")) {
-        await removeFriend(id);
-      }
     }
   } catch (error) {
     console.error(error);
@@ -4561,6 +4628,168 @@ friendMember.addEventListener("click", async (event) => {
     button.disabled = false;
   }
 });
+
+// ===== 友達の画面 =====
+
+function openFriendDetail(uid) {
+  detailUid = uid;
+  detailRecords = [];
+  detailLastDoc = null;
+  detailHasMore = false;
+  detailError = false;
+  renderFriendView();
+  window.scrollTo(0, 0);
+  loadFriendProfile(uid); // 最新の自己ベストを読み直す
+  loadFriendRecords();
+}
+
+function closeFriendDetail() {
+  detailUid = null;
+  renderFriendView();
+  window.scrollTo(0, 0);
+}
+
+detailBack.addEventListener("click", closeFriendDetail);
+
+// 友達の記録を、新しい順に40件ずつ読む
+async function loadFriendRecords() {
+  const uid = detailUid;
+  detailLoading = true;
+  detailMore.disabled = true;
+  renderFriendDetail();
+  try {
+    let query = fbDb.collection("users").doc(uid).collection("records")
+      .orderBy("date", "desc")
+      .limit(FRIEND_PAGE);
+    if (detailLastDoc) query = query.startAfter(detailLastDoc);
+    const snapshot = await query.get();
+    if (detailUid !== uid) return; // 読んでいる間に、別の画面に移った
+
+    detailRecords.push(...snapshot.docs.map((doc) => doc.data()));
+    if (snapshot.docs.length > 0) {
+      detailLastDoc = snapshot.docs[snapshot.docs.length - 1];
+    }
+    detailHasMore = snapshot.docs.length === FRIEND_PAGE;
+    detailError = false;
+  } catch (error) {
+    console.error(error);
+    detailError = true;
+  } finally {
+    detailLoading = false;
+    detailMore.disabled = false;
+    if (detailUid === uid) renderFriendDetail();
+  }
+}
+
+detailMore.addEventListener("click", loadFriendRecords);
+
+detailRemove.addEventListener("click", async () => {
+  const friend = friends.find((f) => f.uid === detailUid);
+  if (!friend) return;
+  const name = friendDisplayName(friend);
+  if (!confirm(name + "さんを友達から外しますか？\nお互いの記録が見られなくなります。")) return;
+  detailRemove.disabled = true;
+  try {
+    await removeFriend(friend.uid);
+    closeFriendDetail();
+  } catch (error) {
+    console.error(error);
+    alert("うまくいきませんでした。通信できる場所で、もう一度お試しください。");
+  } finally {
+    detailRemove.disabled = false;
+  }
+});
+
+// 部位の並び順（PARTS の順。知らない部位は最後）
+function partOrder(partId) {
+  const index = PARTS.findIndex((part) => part.id === partId);
+  return index < 0 ? 99 : index;
+}
+
+function partColor(partId) {
+  const part = getPart(partId);
+  return part ? part.color : "#8e8e93";
+}
+
+// 友達の記録カード（メモ・ボタンなし）
+function friendRecordHtml(record, bestMap) {
+  const labels = setLabels(record.sets);
+  const setsHtml = record.sets
+    .map((set, i) => `
+      <li class="${set.drop ? "drop" : ""}">
+        <span class="set-no">${labels[i]}</span>${formatSet(set, record.type)}
+      </li>`)
+    .join("");
+
+  // 自己ベストと同じセットがあれば 🏆
+  const best = bestMap[record.exerciseName + "|" + record.type];
+  const isBest = best && record.sets.length > 0 &&
+    compareSets(bestSet(record.sets, record.type), best, record.type) >= 0;
+  const pbHtml = isBest ? `<span class="pb-badge">🏆 自己ベスト</span>` : "";
+
+  return `
+    <div class="card record-card">
+      <div class="record-head">
+        <span class="part-dot" style="background:${partColor(record.part)}"></span>
+        <span class="record-name">${escapeHtml(record.exerciseName)}</span>
+        ${pbHtml}
+      </div>
+      <ul class="record-sets">${setsHtml}</ul>
+    </div>`;
+}
+
+function renderFriendDetail() {
+  if (detailUid === null) return;
+  const friend = friends.find((f) => f.uid === detailUid);
+  const profile = friendProfiles[detailUid] || {};
+
+  detailName.textContent = friend ? friendDisplayName(friend) : "";
+  detailLast.textContent = profile.lastDate
+    ? "最終トレーニング：" + formatLongDate(profile.lastDate) + "（" + lastDateText(profile.lastDate) + "）"
+    : "";
+
+  // 自己ベスト（部位の順 → 名前の順）
+  const bests = Array.isArray(profile.bests) ? [...profile.bests] : [];
+  bests.sort((a, b) =>
+    partOrder(a.part) - partOrder(b.part) || a.name.localeCompare(b.name, "ja")
+  );
+  const bestMap = {};
+  for (const best of bests) bestMap[best.name + "|" + best.type] = best.set;
+
+  detailBests.innerHTML = bests.length === 0
+    ? `<div class="settings-row friend-empty">まだありません</div>`
+    : bests.map((best) => `
+      <div class="settings-row friend-item">
+        <span class="part-dot" style="background:${partColor(best.part)}"></span>
+        <span class="settings-label">${escapeHtml(best.name)}</span>
+        <span class="friend-best-value">${formatSet(best.set, best.type)}</span>
+      </div>
+    `).join("");
+
+  // 記録（日付ごと）
+  if (detailRecords.length === 0) {
+    let text = "まだ記録がありません";
+    if (detailLoading) text = "読み込み中…";
+    else if (detailError) text = "読み込めませんでした。通信できる場所で、開き直してください。";
+    detailRecordList.innerHTML = `<p class="settings-footnote">${text}</p>`;
+  } else {
+    const thisYear = String(new Date().getFullYear());
+    let html = "";
+    let currentDate = null;
+    for (const record of detailRecords) {
+      if (record.date !== currentDate) {
+        currentDate = record.date;
+        const year = record.date.slice(0, 4);
+        const yearText = year === thisYear ? "" : year + "年";
+        html += `<div class="friend-date">${yearText}${formatLongDate(record.date)}</div>`;
+      }
+      html += friendRecordHtml(record, bestMap);
+    }
+    detailRecordList.innerHTML = html;
+  }
+  detailMore.hidden = !detailHasMore;
+  detailMore.textContent = detailLoading ? "読み込み中…" : "もっと見る";
+}
 
 // ===== 記録の写しを送る =====
 const SYNC_KEY = "kintore-sync";
@@ -4622,6 +4851,26 @@ function buildCopies() {
   return copies;
 }
 
+// 友達に見せる「まとめ」（種目ごとの自己ベストと、最終トレーニング日）
+function buildSummary() {
+  const bests = [];
+  for (const exercise of data.exercises) {
+    const best = findBestSet(exercise.id, exercise.type);
+    if (!best) continue;
+    bests.push({
+      name: exercise.name,
+      part: exercise.part,
+      type: exercise.type,
+      set: copySet(best),
+    });
+  }
+  let lastDate = null;
+  for (const record of data.records) {
+    if (lastDate === null || record.date > lastDate) lastDate = record.date;
+  }
+  return { bests: bests, lastDate: lastDate };
+}
+
 // 送る
 async function syncRecords() {
   if (!fbDb || !currentUser) return;
@@ -4676,6 +4925,16 @@ async function syncRecords() {
         else state.sent[task.id] = copies[task.id];
       }
       saveSyncState(state);
+    }
+
+    // まとめ（自己ベスト・最終日）が変わっていたら、プロフィールに入れる
+    const summary = JSON.stringify(buildSummary());
+    if (state.summary !== summary) {
+      await fbDb.collection("users").doc(user.uid).set(
+        { ...JSON.parse(summary), updatedAt: serverTime() },
+        { merge: true }
+      );
+      state.summary = summary;
     }
     saveSyncState(state);
   } catch (error) {
