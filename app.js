@@ -141,6 +141,7 @@ function loadData() {
 
 function saveData() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  scheduleSync(); // ← 追加
 }
 
 // 重ならないIDを作る（現在時刻＋ランダムな文字）
@@ -4093,7 +4094,10 @@ function initFirebase() {
     currentUser = user;
     authReady = true;
     renderFriendView();
-    if (user) ensureProfile(user);
+    if (user) {
+      ensureProfile(user);
+      scheduleSync(); // ログインしたら、記録の写しを送る
+    }
   });
 }
 
@@ -4108,6 +4112,8 @@ function renderFriendView() {
   if (currentUser) {
     nameValue.textContent = currentUser.displayName || "未設定";
     emailValue.textContent = currentUser.email;
+    emailValue.textContent = currentUser.email;
+    renderSyncStatus(); // ← 追加    
   }
 }
 
@@ -4276,5 +4282,159 @@ logoutButton.addEventListener("click", async () => {
   closeNameForm();
   await fbAuth.signOut();
 });
+
+// ===== 記録の写しを送る =====
+const SYNC_KEY = "kintore-sync";
+const syncValue = document.querySelector("#friend-sync-value");
+let syncing = false;   // 送っている途中か
+let syncAgain = false; // 送っている途中に、また変更があったか
+
+// 変更のたびに呼ばれる。1.5秒待ってからまとめて送る
+function scheduleSync() {
+  clearTimeout(window.kintoreSyncTimer);
+  window.kintoreSyncTimer = setTimeout(syncRecords, 1500);
+}
+
+// 前回送った内容を読み出す（別のアカウントのものなら使わない）
+function loadSyncState(uid) {
+  try {
+    const state = JSON.parse(localStorage.getItem(SYNC_KEY));
+    if (state && state.uid === uid && state.sent) return state;
+  } catch (error) {
+    // 壊れていたら、最初からやり直す
+  }
+  return { uid: uid, sent: null }; // null ＝ まだサーバーと照らし合わせていない
+}
+
+function saveSyncState(state) {
+  localStorage.setItem(SYNC_KEY, JSON.stringify(state));
+}
+
+// 1セットの写し（決まった項目だけ）
+function copySet(set) {
+  const copy = {};
+  for (const key of ["weight", "reps", "seconds"]) {
+    if (typeof set[key] === "number") copy[key] = set[key];
+  }
+  if (set.drop === true) copy.drop = true;
+  return copy;
+}
+
+// 1つの記録の写し（メモ・ジムは入れない）
+function recordCopy(record) {
+  const exercise = getExercise(record.exerciseId);
+  if (!exercise) return null;
+  return {
+    date: record.date,
+    exerciseName: exercise.name,
+    part: exercise.part,
+    type: exercise.type,
+    sets: record.sets.map(copySet),
+    supersetId: record.supersetId || null,
+  };
+}
+
+// 全部の記録の写しを { 記録のID: 写しの文字列 } の形で作る
+function buildCopies() {
+  const copies = {};
+  for (const record of data.records) {
+    const copy = recordCopy(record);
+    if (copy) copies[record.id] = JSON.stringify(copy);
+  }
+  return copies;
+}
+
+// 送る
+async function syncRecords() {
+  if (!fbDb || !currentUser) return;
+  if (syncing) {
+    syncAgain = true;
+    return;
+  }
+  syncing = true;
+  renderSyncStatus();
+
+  const user = currentUser;
+  const records = fbDb.collection("users").doc(user.uid).collection("records");
+  try {
+    const state = loadSyncState(user.uid);
+
+    // 初めてのとき：サーバーに残っている写しを確かめる
+    if (state.sent === null) {
+      const snapshot = await records.get();
+      state.sent = {};
+      snapshot.forEach((doc) => {
+        state.sent[doc.id] = "?"; // 中身は分からないので、送り直すか消す
+      });
+    }
+
+    // 変わった記録は送る、消えた記録はサーバーからも消す
+    const copies = buildCopies();
+    const tasks = [];
+    for (const id in copies) {
+      if (state.sent[id] !== copies[id]) tasks.push({ id: id, remove: false });
+    }
+    for (const id in state.sent) {
+      if (!(id in copies)) tasks.push({ id: id, remove: true });
+    }
+
+    // 400件ずつまとめて送る
+    for (let i = 0; i < tasks.length; i += 400) {
+      const chunk = tasks.slice(i, i + 400);
+      const batch = fbDb.batch();
+      for (const task of chunk) {
+        const ref = records.doc(task.id);
+        if (task.remove) {
+          batch.delete(ref);
+        } else {
+          batch.set(ref, {
+            ...JSON.parse(copies[task.id]),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+
+      // 送れた分だけ「送った」と覚える
+      for (const task of chunk) {
+        if (task.remove) delete state.sent[task.id];
+        else state.sent[task.id] = copies[task.id];
+      }
+      saveSyncState(state);
+    }
+    saveSyncState(state);
+  } catch (error) {
+    console.error(error); // 失敗したら、次の変更や次に開いたときに、また送る
+  } finally {
+    syncing = false;
+    renderSyncStatus();
+    if (syncAgain) {
+      syncAgain = false;
+      scheduleSync();
+    }
+  }
+}
+
+// 友達タブに、送った件数を表示する
+function renderSyncStatus() {
+  if (!currentUser) return;
+  if (syncing) {
+    syncValue.textContent = "送信中…";
+    return;
+  }
+  const state = loadSyncState(currentUser.uid);
+  const copies = buildCopies();
+  const total = Object.keys(copies).length;
+  let waiting = 0;
+  for (const id in copies) {
+    if (!state.sent || state.sent[id] !== copies[id]) waiting++;
+  }
+  syncValue.textContent = waiting === 0
+    ? total + "件（送信済み）"
+    : "あと" + waiting + "件（通信できると送ります）";
+}
+
+// 電波が戻ったら送る
+window.addEventListener("online", scheduleSync);
 
 initFirebase();
