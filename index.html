@@ -488,6 +488,27 @@
       <p class="settings-footnote">
         写真は、記録とは別に書き出します（ZIPファイル1つにまとまります）。読み込んでも、今ある写真は消えません。
       </p>
+      <!-- サーバーにバックアップ -->
+      <div class="settings-caption">サーバーにバックアップ</div>
+      <div class="card settings-group">
+        <div class="settings-row">
+          <span class="settings-label">状態</span>
+          <span id="backup-status" class="friend-row-value"></span>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">最終バックアップ</span>
+          <span id="backup-last" class="friend-row-value"></span>
+        </div>
+        <div id="backup-choice" class="backup-choice" hidden>
+          <p id="backup-choice-text" class="backup-choice-text"></p>
+          <button type="button" id="backup-restore" class="btn btn-primary btn-block" hidden>サーバーから復元する</button>
+          <button type="button" id="backup-overwrite" class="btn btn-secondary btn-block" hidden>この端末の内容でバックアップする</button>
+        </div>
+      </div>
+      <p class="settings-footnote">
+        ログインしていると、記録・メモ・ジム・体重・種目・設定を、自動でサーバーにバックアップします。iPhoneで消したものは、バックアップからも消えます。<br>
+        <strong>写真はバックアップされません。</strong>写真は「写真を書き出す」で保存してください。
+      </p>      
     </section>
   </main>
 

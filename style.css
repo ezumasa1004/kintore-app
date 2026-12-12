@@ -2308,3 +2308,20 @@ body.keypad-open main {
   font-size: 20px;
   color: var(--muted);
 }
+
+/* サーバーにバックアップ */
+.backup-choice {
+  padding: 14px 0 4px;
+}
+
+.backup-choice-text {
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted);
+  white-space: pre-line; /* 文の中の改行を、そのまま改行として表示する */
+}
+
+.settings-footnote strong {
+  color: var(--text);
+}

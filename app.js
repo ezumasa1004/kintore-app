@@ -211,19 +211,22 @@ function getPart(id) {
 
 // 1セットを表示用の文字にする
 function formatSet(set, type) {
+  // 友達のデータも通るので、必ず数値にしてから文字にする（XSS対策）
   if (type === "time") {
-    return `${set.seconds}秒`;
+    return `${formatNumber(Number(set.seconds) || 0)}秒`;
   }
 
-  const w = formatNumber(kgToDisplay(Math.abs(set.weight)));
+  const weight = Number(set.weight) || 0;
+  const reps = formatNumber(Number(set.reps) || 0);
+  const w = formatNumber(kgToDisplay(Math.abs(weight)));
 
   if (type === "bodyweight") {
-    if (set.weight === 0) return `自重 × ${set.reps}回`;
-    const sign = set.weight > 0 ? "+" : "−";
-    return `自重${sign}${w}${unit()} × ${set.reps}回`;
+    if (weight === 0) return `自重 × ${reps}回`;
+    const sign = weight > 0 ? "+" : "−";
+    return `自重${sign}${w}${unit()} × ${reps}回`;
   }
 
-  return `${w}${unit()} × ${set.reps}回`;
+  return `${w}${unit()} × ${reps}回`;
 }
 
 // ===== 記録の分析（自己ベスト・推定1RM・前回の記録） =====
@@ -4091,6 +4094,12 @@ const detailBests = document.querySelector("#friend-detail-bests");
 const detailRecordList = document.querySelector("#friend-detail-records");
 const detailMore = document.querySelector("#friend-detail-more");
 const detailRemove = document.querySelector("#friend-detail-remove");
+const backupStatus = document.querySelector("#backup-status");
+const backupLast = document.querySelector("#backup-last");
+const backupChoiceBox = document.querySelector("#backup-choice");
+const backupChoiceText = document.querySelector("#backup-choice-text");
+const backupRestoreButton = document.querySelector("#backup-restore");
+const backupOverwriteButton = document.querySelector("#backup-overwrite");
 
 let fbAuth = null;       // ログインの係
 let fbDb = null;         // データベースの係
@@ -4100,7 +4109,7 @@ let authMode = "signup"; // "signup"（新しく登録）か "login"（ログイ
 
 let myFriendCode = null;     // 自分の友達コード
 let friends = [];            // 友達の一覧 [{ uid, name, since }]
-let friendProfiles = {};     // 友達のプロフィール { 友達のID: { displayName, bests, lastDate } }
+let friendProfiles = {};     // 友達のプロフィール（整えたもの）{ 友達のID: { displayName, bests, lastDate } }
 let incomingRequests = [];   // 届いた申請 [{ id, from, fromName }]
 let outgoingRequests = [];   // 送った申請 [{ id, to, toCode }]
 let friendUnsubscribes = []; // 見張りを止めるための関数
@@ -4108,11 +4117,21 @@ let friendUnsubscribes = []; // 見張りを止めるための関数
 // 友達の画面
 const FRIEND_PAGE = 40;   // 1回に読む記録の数
 let detailUid = null;     // 開いている友達のID（開いていなければ null）
-let detailRecords = [];   // 読んだ記録
+let detailRecords = [];   // 読んだ記録（整えたもの）
 let detailLastDoc = null; // 最後に読んだ記録（続きを読むときに使う）
 let detailHasMore = false;
 let detailLoading = false;
 let detailError = false;
+
+// バックアップ
+const BACKUP_KEY = "kintore-backup"; // 前回バックアップした内容（アカウントごと）
+const OWNER_KEY = "kintore-owner";   // この端末のデータの持ち主（uid）
+const BACKUP_MAX_CHARS = 300000;     // 1件の大きさの上限（1MiBより十分小さく）
+let backupBusy = false;      // バックアップ・復元の途中か
+let backupAgain = false;     // 途中に、また変更があったか
+let backupPhase = "idle";    // "idle" | "checking" | "sending" | "error"
+let backupChoice = null;     // 選んでもらう必要があるとき { type, meta }
+let restorePrompted = false; // 「復元しますか？」をもう聞いたか
 
 function serverTime() {
   return firebase.firestore.FieldValue.serverTimestamp();
@@ -4138,7 +4157,7 @@ function initFirebase() {
     if (user) {
       ensureProfile(user);
       startFriendListeners(user);
-      scheduleSync(); // ログインしたら、記録の写しを送る
+      scheduleSync(); // ログインしたら、バックアップと記録の写しを送る
     }
   });
 }
@@ -4152,6 +4171,7 @@ function renderFriendView() {
   friendGuest.hidden = unavailable || !authReady || currentUser !== null;
   friendMember.hidden = !loggedIn || detailUid !== null;
   friendDetail.hidden = !loggedIn || detailUid === null;
+  renderBackupStatus();
 
   if (currentUser) {
     nameValue.textContent = currentUser.displayName || "未設定";
@@ -4225,7 +4245,8 @@ function normalizeCode(text) {
 
 // "K7QM3XPA" → "K7QM-3XPA"
 function formatCode(code) {
-  return code.slice(0, 4) + "-" + code.slice(4);
+  const text = String(code);
+  return text.slice(0, 4) + "-" + text.slice(4);
 }
 
 // --- 新しく登録する ---
@@ -4375,6 +4396,73 @@ logoutButton.addEventListener("click", async () => {
   await fbAuth.signOut();
 });
 
+// ===== 友達のデータを安全な形に整える（XSS対策） =====
+// 友達のデータは、友達がFirebaseに直接書き込むこともできるので、信用しない。
+// 読み込んだらすぐに、決まった形・決まった種類の値だけにする。
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const SET_TYPES = ["weight", "bodyweight", "time"];
+
+function safeText(value, maxLength) {
+  return typeof value === "string" ? value.slice(0, maxLength) : "";
+}
+
+function safeNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function safeDate(value) {
+  return typeof value === "string" && DATE_PATTERN.test(value) ? value : null;
+}
+
+function sanitizeSet(set) {
+  const s = set !== null && typeof set === "object" ? set : {};
+  return {
+    weight: safeNumber(s.weight),
+    reps: safeNumber(s.reps),
+    seconds: safeNumber(s.seconds),
+    drop: s.drop === true,
+  };
+}
+
+function sanitizeFriendRecord(record) {
+  if (record === null || typeof record !== "object") return null;
+  const date = safeDate(record.date);
+  if (date === null) return null;
+  if (!SET_TYPES.includes(record.type)) return null;
+  if (!Array.isArray(record.sets) || record.sets.length === 0) return null;
+  return {
+    date: date,
+    exerciseName: safeText(record.exerciseName, 100),
+    part: safeText(record.part, 30),
+    type: record.type,
+    sets: record.sets.slice(0, 100).map(sanitizeSet),
+  };
+}
+
+function sanitizeBest(best) {
+  if (best === null || typeof best !== "object") return null;
+  if (!SET_TYPES.includes(best.type)) return null;
+  return {
+    name: safeText(best.name, 100),
+    part: safeText(best.part, 30),
+    type: best.type,
+    set: sanitizeSet(best.set),
+  };
+}
+
+function sanitizeProfile(profile) {
+  const p = profile !== null && typeof profile === "object" ? profile : {};
+  return {
+    displayName: safeText(p.displayName, 20),
+    lastDate: safeDate(p.lastDate),
+    bests: Array.isArray(p.bests)
+      ? p.bests.slice(0, 500).map(sanitizeBest).filter((best) => best !== null)
+      : [],
+  };
+}
+
 // ===== 友達 =====
 
 // 友達・申請の変化を見張る（相手が承認すると、すぐ画面に反映される）
@@ -4417,6 +4505,10 @@ function stopFriendListeners() {
   outgoingRequests = [];
   myFriendCode = null;
   detailUid = null;
+  // バックアップの確認も、アカウントが変わったらやり直す
+  backupChoice = null;
+  backupPhase = "idle";
+  restorePrompted = false;
 }
 
 // 友達のプロフィール（今の表示名・自己ベスト・最終日）を読む
@@ -4424,7 +4516,7 @@ async function loadFriendProfile(uid) {
   friendProfiles[uid] = friendProfiles[uid] || null; // 読み込み中の印
   try {
     const snap = await fbDb.collection("users").doc(uid).get();
-    if (snap.exists) friendProfiles[uid] = snap.data();
+    if (snap.exists) friendProfiles[uid] = sanitizeProfile(snap.data());
   } catch (error) {
     console.error(error);
   }
@@ -4435,7 +4527,7 @@ async function loadFriendProfile(uid) {
 // 友達の表示名（プロフィールが読めていなければ、友達になったときの名前）
 function friendDisplayName(friend) {
   const profile = friendProfiles[friend.uid];
-  return (profile && profile.displayName) || friend.name;
+  return (profile && profile.displayName) || safeText(friend.name, 20);
 }
 
 // "2026-12-10" → 「昨日」など
@@ -4458,9 +4550,9 @@ function renderFriendLists() {
   incomingWrap.hidden = incomingRequests.length === 0;
   incomingList.innerHTML = incomingRequests.map((request) => `
     <div class="settings-row friend-item">
-      <span class="settings-label">${escapeHtml(request.fromName)}</span>
-      <button type="button" class="btn-small" data-action="decline" data-id="${request.id}">拒否</button>
-      <button type="button" class="btn-small friend-accept" data-action="accept" data-id="${request.id}">承認</button>
+      <span class="settings-label">${escapeHtml(safeText(request.fromName, 20))}</span>
+      <button type="button" class="btn-small" data-action="decline" data-id="${escapeHtml(request.id)}">拒否</button>
+      <button type="button" class="btn-small friend-accept" data-action="accept" data-id="${escapeHtml(request.id)}">承認</button>
     </div>
   `).join("");
 
@@ -4474,10 +4566,10 @@ function renderFriendLists() {
     : sorted.map((friend) => {
       const profile = friendProfiles[friend.uid];
       const last = profile && profile.lastDate
-        ? `<span class="friend-sub">最終：${lastDateText(profile.lastDate)}</span>`
+        ? `<span class="friend-sub">最終：${escapeHtml(lastDateText(profile.lastDate))}</span>`
         : "";
       return `
-        <button type="button" class="settings-row friend-item" data-action="open" data-id="${friend.uid}">
+        <button type="button" class="settings-row friend-item" data-action="open" data-id="${escapeHtml(friend.uid)}">
           <span class="settings-label">${escapeHtml(friendDisplayName(friend))}${last}</span>
           <span class="friend-chevron">›</span>
         </button>`;
@@ -4487,8 +4579,8 @@ function renderFriendLists() {
   outgoingWrap.hidden = outgoingRequests.length === 0;
   outgoingList.innerHTML = outgoingRequests.map((request) => `
     <div class="settings-row friend-item">
-      <span class="settings-label">${formatCode(request.toCode)}<span class="friend-sub">承認待ち</span></span>
-      <button type="button" class="btn-small" data-action="cancel" data-id="${request.id}">取り消す</button>
+      <span class="settings-label">${escapeHtml(formatCode(safeText(request.toCode, 8)))}<span class="friend-sub">承認待ち</span></span>
+      <button type="button" class="btn-small" data-action="cancel" data-id="${escapeHtml(request.id)}">取り消す</button>
     </div>
   `).join("");
 }
@@ -4547,7 +4639,7 @@ addForm.addEventListener("submit", async (event) => {
     if (incoming) {
       await acceptRequest(incoming);
       addInput.value = "";
-      showAddMessage(incoming.fromName + "さんからも申請が届いていたので、友達になりました", false);
+      showAddMessage(safeText(incoming.fromName, 20) + "さんからも申請が届いていたので、友達になりました", false);
       return;
     }
 
@@ -4574,7 +4666,7 @@ async function acceptRequest(request) {
   const users = fbDb.collection("users");
   const batch = fbDb.batch();
   batch.set(users.doc(me).collection("friends").doc(request.from), {
-    name: request.fromName,
+    name: safeText(request.fromName, 20) || "友達",
     since: serverTime(),
   });
   batch.set(users.doc(request.from).collection("friends").doc(me), {
@@ -4665,7 +4757,10 @@ async function loadFriendRecords() {
     const snapshot = await query.get();
     if (detailUid !== uid) return; // 読んでいる間に、別の画面に移った
 
-    detailRecords.push(...snapshot.docs.map((doc) => doc.data()));
+    for (const doc of snapshot.docs) {
+      const record = sanitizeFriendRecord(doc.data());
+      if (record !== null) detailRecords.push(record);
+    }
     if (snapshot.docs.length > 0) {
       detailLastDoc = snapshot.docs[snapshot.docs.length - 1];
     }
@@ -4706,24 +4801,25 @@ function partOrder(partId) {
   return index < 0 ? 99 : index;
 }
 
+// 部位の色（PARTS にある色だけを使う）
 function partColor(partId) {
-  const part = getPart(partId);
+  const part = PARTS.find((p) => p.id === partId);
   return part ? part.color : "#8e8e93";
 }
 
-// 友達の記録カード（メモ・ボタンなし）
+// 友達の記録カード（record は sanitizeFriendRecord で整えたもの）
 function friendRecordHtml(record, bestMap) {
   const labels = setLabels(record.sets);
   const setsHtml = record.sets
     .map((set, i) => `
       <li class="${set.drop ? "drop" : ""}">
-        <span class="set-no">${labels[i]}</span>${formatSet(set, record.type)}
+        <span class="set-no">${escapeHtml(labels[i])}</span>${escapeHtml(formatSet(set, record.type))}
       </li>`)
     .join("");
 
   // 自己ベストと同じセットがあれば 🏆
   const best = bestMap[record.exerciseName + "|" + record.type];
-  const isBest = best && record.sets.length > 0 &&
+  const isBest = best !== undefined &&
     compareSets(bestSet(record.sets, record.type), best, record.type) >= 0;
   const pbHtml = isBest ? `<span class="pb-badge">🏆 自己ベスト</span>` : "";
 
@@ -4741,7 +4837,7 @@ function friendRecordHtml(record, bestMap) {
 function renderFriendDetail() {
   if (detailUid === null) return;
   const friend = friends.find((f) => f.uid === detailUid);
-  const profile = friendProfiles[detailUid] || {};
+  const profile = friendProfiles[detailUid] || sanitizeProfile(null);
 
   detailName.textContent = friend ? friendDisplayName(friend) : "";
   detailLast.textContent = profile.lastDate
@@ -4749,7 +4845,7 @@ function renderFriendDetail() {
     : "";
 
   // 自己ベスト（部位の順 → 名前の順）
-  const bests = Array.isArray(profile.bests) ? [...profile.bests] : [];
+  const bests = [...profile.bests];
   bests.sort((a, b) =>
     partOrder(a.part) - partOrder(b.part) || a.name.localeCompare(b.name, "ja")
   );
@@ -4762,7 +4858,7 @@ function renderFriendDetail() {
       <div class="settings-row friend-item">
         <span class="part-dot" style="background:${partColor(best.part)}"></span>
         <span class="settings-label">${escapeHtml(best.name)}</span>
-        <span class="friend-best-value">${formatSet(best.set, best.type)}</span>
+        <span class="friend-best-value">${escapeHtml(formatSet(best.set, best.type))}</span>
       </div>
     `).join("");
 
@@ -4781,7 +4877,7 @@ function renderFriendDetail() {
         currentDate = record.date;
         const year = record.date.slice(0, 4);
         const yearText = year === thisYear ? "" : year + "年";
-        html += `<div class="friend-date">${yearText}${formatLongDate(record.date)}</div>`;
+        html += `<div class="friend-date">${escapeHtml(yearText + formatLongDate(record.date))}</div>`;
       }
       html += friendRecordHtml(record, bestMap);
     }
@@ -4791,16 +4887,34 @@ function renderFriendDetail() {
   detailMore.textContent = detailLoading ? "読み込み中…" : "もっと見る";
 }
 
-// ===== 記録の写しを送る =====
+// ===== 送る仕組みの入り口 =====
+
+// データが変わるたびに呼ばれる（saveData の中から）。1.5秒待ってからまとめて送る。
+// ※ アプリを開いた直後にも呼ばれるので、ここでは let の変数を使わない
+function scheduleSync() {
+  clearTimeout(window.kintoreSyncTimer);
+  window.kintoreSyncTimer = setTimeout(() => {
+    syncBackup();
+    syncRecords();
+  }, 1500);
+}
+
+// 電波が戻ったら送る
+window.addEventListener("online", scheduleSync);
+
+// この端末のデータの持ち主（まだ決まっていなければ null）
+function dataOwner() {
+  return localStorage.getItem(OWNER_KEY);
+}
+
+function setDataOwner(uid) {
+  localStorage.setItem(OWNER_KEY, uid);
+}
+
+// ===== 記録の写しを送る（友達用） =====
 const SYNC_KEY = "kintore-sync";
 let syncing = false;   // 送っている途中か
 let syncAgain = false; // 送っている途中に、また変更があったか
-
-// 変更のたびに呼ばれる。1.5秒待ってからまとめて送る
-function scheduleSync() {
-  clearTimeout(window.kintoreSyncTimer);
-  window.kintoreSyncTimer = setTimeout(syncRecords, 1500);
-}
 
 // 前回送った内容を読み出す（別のアカウントのものなら使わない）
 function loadSyncState(uid) {
@@ -4874,6 +4988,11 @@ function buildSummary() {
 // 送る
 async function syncRecords() {
   if (!fbDb || !currentUser) return;
+  // この端末のデータが、ログイン中の人のものだと確かめられるまでは送らない
+  if (dataOwner() !== currentUser.uid) {
+    renderSyncStatus();
+    return;
+  }
   if (syncing) {
     syncAgain = true;
     return;
@@ -4952,6 +5071,10 @@ async function syncRecords() {
 // 友達タブに、送った件数を表示する
 function renderSyncStatus() {
   if (!currentUser) return;
+  if (dataOwner() !== currentUser.uid) {
+    syncValue.textContent = backupChoice ? "一時停止中（設定タブを確認）" : "準備中…";
+    return;
+  }
   if (syncing) {
     syncValue.textContent = "送信中…";
     return;
@@ -4968,7 +5091,455 @@ function renderSyncStatus() {
     : "あと" + waiting + "件（通信できると送ります）";
 }
 
-// 電波が戻ったら送る
-window.addEventListener("online", scheduleSync);
+// ===== サーバーにバックアップ（本人だけが読める private/{uid} の下） =====
+
+function loadBackupState(uid) {
+  try {
+    const state = JSON.parse(localStorage.getItem(BACKUP_KEY));
+    if (state && state.uid === uid && state.sent) return state;
+  } catch (error) {
+    // 壊れていたら、最初からやり直す
+  }
+  return { uid: uid, sent: null, lastBackupAt: null };
+}
+
+function saveBackupState(state) {
+  localStorage.setItem(BACKUP_KEY, JSON.stringify(state));
+}
+
+// iPhoneの中に、記録か体重があるか
+function hasLocalData() {
+  const bodyCount = Array.isArray(data.bodyWeights) ? data.bodyWeights.length : 0;
+  return data.records.length > 0 || bodyCount > 0;
+}
+
+// 全部の要素が日付（YYYY-MM-DD）を持っている配列か（体重・日ごとのジムなど）
+function isDatedArray(value) {
+  return Array.isArray(value) && value.length > 0 &&
+    value.every((entry) => entry !== null && typeof entry === "object" && safeDate(entry.date) !== null);
+}
+
+// バックアップする中身を { itemId: { kind, key, json } } の形で作る
+//   r_記録のID        … 記録1件
+//   p_exercises など  … 種目・ジム・設定などのまとまり
+//   y_bodyWeights_2026 など … 日付のある配列を、年ごとに分けたもの
+function buildBackupItems() {
+  const items = {};
+  for (const record of data.records) {
+    items["r_" + encodeURIComponent(record.id)] = {
+      kind: "record",
+      key: "records",
+      json: JSON.stringify(record),
+    };
+  }
+  for (const key of Object.keys(data)) {
+    if (key === "records" || key === "version") continue;
+    const value = data[key];
+    if (value === undefined) continue;
+    if (isDatedArray(value)) {
+      const byYear = {};
+      for (const entry of value) {
+        const year = entry.date.slice(0, 4);
+        if (byYear[year] === undefined) byYear[year] = [];
+        byYear[year].push(entry);
+      }
+      for (const year in byYear) {
+        items["y_" + encodeURIComponent(key) + "_" + year] = {
+          kind: "yearPart",
+          key: key,
+          json: JSON.stringify(byYear[year]),
+        };
+      }
+    } else {
+      items["p_" + encodeURIComponent(key)] = {
+        kind: "part",
+        key: key,
+        json: JSON.stringify(value),
+      };
+    }
+  }
+  return items;
+}
+
+function backupDoc(uid) {
+  return fbDb.collection("private").doc(uid);
+}
+
+// まとめ情報（なければ null）
+async function readBackupMeta(uid) {
+  const snap = await backupDoc(uid).get();
+  return snap.exists ? snap.data() : null;
+}
+
+// サーバーの控えを全部読む { itemId: { kind, key, json } }
+async function readBackupItems(uid) {
+  const snapshot = await backupDoc(uid).collection("items").get();
+  const items = {};
+  snapshot.forEach((doc) => {
+    items[doc.id] = doc.data();
+  });
+  return items;
+}
+
+function sameItems(serverItems, localItems) {
+  const ids = Object.keys(localItems);
+  if (ids.length !== Object.keys(serverItems).length) return false;
+  return ids.every((id) => serverItems[id] && serverItems[id].json === localItems[id].json);
+}
+
+function jsonMap(items) {
+  const map = {};
+  for (const id in items) map[id] = items[id].json;
+  return map;
+}
+
+// サーバーの控えから、data の形を組み立てる
+function assembleBackup(meta, items) {
+  const restored = { version: Number(meta.dataVersion) || 1, records: [] };
+  for (const key of Array.isArray(meta.arrayKeys) ? meta.arrayKeys : []) {
+    if (typeof key === "string") restored[key] = [];
+  }
+  // itemId の順（y_..._2025 → y_..._2026）に組み立てる
+  for (const id of Object.keys(items).sort()) {
+    const item = items[id];
+    const value = JSON.parse(item.json);
+    if (item.kind === "record") {
+      restored.records.push(value);
+    } else if (item.kind === "part") {
+      restored[item.key] = value;
+    } else if (item.kind === "yearPart") {
+      if (!Array.isArray(restored[item.key])) restored[item.key] = [];
+      restored[item.key].push(...value);
+    }
+  }
+  return restored;
+}
+
+// 「12/12 14:30」の形
+function formatDateTime(date) {
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+}
+
+// サーバーの控えの説明（例：「記録523件・12/10 21:05」）
+function backupMetaText(meta) {
+  if (!meta) return "";
+  let text = "記録" + (Number(meta.recordCount) || 0) + "件";
+  if (meta.lastBackupAt && typeof meta.lastBackupAt.toDate === "function") {
+    text += "・" + formatDateTime(meta.lastBackupAt.toDate());
+  }
+  if (meta.complete === false) text += "（途中まで）";
+  return text;
+}
+
+// その端末・そのアカウントで初めてのときの判断。送ってよければ true
+async function decideFirstBackup(user) {
+  const meta = await readBackupMeta(user.uid);
+
+  // サーバーに控えがない → そのまま送り始める
+  if (!meta) {
+    setDataOwner(user.uid);
+    saveBackupState({ uid: user.uid, sent: {}, lastBackupAt: null });
+    return true;
+  }
+
+  // iPhoneの中が空で、サーバーに控えがある → 復元するか聞く
+  if (!hasLocalData()) {
+    backupChoice = { type: "restore", meta: meta };
+    return false;
+  }
+
+  // 両方にある → まったく同じなら続ける。違えば選んでもらう
+  const serverItems = await readBackupItems(user.uid);
+  if (Number(meta.dataVersion) === data.version && sameItems(serverItems, buildBackupItems())) {
+    setDataOwner(user.uid);
+    saveBackupState({ uid: user.uid, sent: jsonMap(serverItems), lastBackupAt: null });
+    return true;
+  }
+  backupChoice = { type: "conflict", meta: meta };
+  return false;
+}
+
+// 差分だけを送る
+async function uploadBackup(user, state) {
+  const items = buildBackupItems();
+  for (const id in items) {
+    if (items[id].json.length > BACKUP_MAX_CHARS) {
+      throw new Error("データが大きすぎて送れません：" + items[id].key);
+    }
+  }
+
+  const tasks = [];
+  for (const id in items) {
+    if (state.sent[id] !== items[id].json) tasks.push({ id: id, remove: false });
+  }
+  for (const id in state.sent) {
+    if (!(id in items)) tasks.push({ id: id, remove: true });
+  }
+  if (tasks.length === 0) return;
+
+  const doc = backupDoc(user.uid);
+  const itemsRef = doc.collection("items");
+  const meta = (complete) => ({
+    dataVersion: data.version,
+    arrayKeys: Object.keys(data).filter((key) => key !== "records" && Array.isArray(data[key])),
+    recordCount: data.records.length,
+    itemCount: Object.keys(items).length,
+    complete: complete,
+    lastBackupAt: serverTime(),
+  });
+
+  // 何回かに分かれるときは、先に「途中」の印を付ける
+  if (tasks.length > 400) await doc.set(meta(false));
+
+  for (let i = 0; i < tasks.length; i += 400) {
+    const chunk = tasks.slice(i, i + 400);
+    const batch = fbDb.batch();
+    for (const task of chunk) {
+      const ref = itemsRef.doc(task.id);
+      if (task.remove) {
+        batch.delete(ref);
+      } else {
+        const item = items[task.id];
+        batch.set(ref, { kind: item.kind, key: item.key, json: item.json, updatedAt: serverTime() });
+      }
+    }
+    // 最後のまとまりで、まとめ情報を「完了」にする
+    if (i + 400 >= tasks.length) batch.set(doc, meta(true));
+    await batch.commit();
+
+    // 送れた分だけ「送った」と覚える
+    for (const task of chunk) {
+      if (task.remove) delete state.sent[task.id];
+      else state.sent[task.id] = items[task.id].json;
+    }
+    saveBackupState(state);
+  }
+  state.lastBackupAt = Date.now();
+  saveBackupState(state);
+}
+
+// バックアップする
+async function syncBackup() {
+  if (!fbDb || !currentUser) return;
+  if (backupBusy) {
+    backupAgain = true;
+    return;
+  }
+  backupBusy = true;
+  backupPhase = "idle";
+  const user = currentUser;
+  let ownerDecided = false;
+
+  try {
+    const owner = dataOwner();
+
+    // この端末のデータは、別のアカウントのもの → 送らずに選んでもらう
+    if (owner !== null && owner !== user.uid) {
+      if (!backupChoice) {
+        backupPhase = "checking";
+        renderBackupStatus();
+        backupChoice = { type: "otherOwner", meta: await readBackupMeta(user.uid) };
+      }
+      return;
+    }
+
+    let state = loadBackupState(user.uid);
+    if (owner === null || state.sent === null) {
+      if (backupChoice) return; // 選んでもらうのを待っている
+      backupPhase = "checking";
+      renderBackupStatus();
+      if (!(await decideFirstBackup(user))) return;
+      ownerDecided = true;
+      state = loadBackupState(user.uid);
+    }
+
+    backupPhase = "sending";
+    renderBackupStatus();
+    await uploadBackup(user, state);
+  } catch (error) {
+    console.error(error); // 失敗したら、次の変更や次に開いたときに、また送る
+    backupPhase = "error";
+  } finally {
+    backupBusy = false;
+    if (backupPhase !== "error") backupPhase = "idle";
+    renderBackupStatus();
+    if (ownerDecided) syncRecords(); // 持ち主が決まったので、友達用の写しも送れる
+    askRestoreOnce();
+    if (backupAgain) {
+      backupAgain = false;
+      scheduleSync();
+    }
+  }
+}
+
+// iPhoneの中が空のときだけ、1回だけ「復元しますか？」と聞く
+function askRestoreOnce() {
+  if (!backupChoice || backupChoice.type !== "restore" || restorePrompted) return;
+  restorePrompted = true;
+  const meta = backupChoice.meta;
+  setTimeout(() => {
+    if (confirm("サーバーにバックアップがあります（" + backupMetaText(meta) + "）。\n復元しますか？")) {
+      restoreFromBackup();
+    }
+  }, 0);
+}
+
+// サーバーの控えから復元する
+async function restoreFromBackup() {
+  if (!currentUser || backupBusy) return;
+  const user = currentUser;
+  backupBusy = true;
+  backupPhase = "checking";
+  renderBackupStatus();
+  try {
+    const meta = await readBackupMeta(user.uid);
+    if (!meta) {
+      alert("サーバーにバックアップがありません。");
+      return;
+    }
+    const items = await readBackupItems(user.uid);
+    const assembled = assembleBackup(meta, items);
+    if (assembled.version > DATA_VERSION) {
+      alert("新しいバージョンのアプリで作られたバックアップです。アプリを更新してから復元してください。");
+      return;
+    }
+    const restored = migrateData(assembled);
+    if (!isValidData(restored)) {
+      alert("バックアップを読み込めませんでした。");
+      return;
+    }
+
+    // 置き換える前に、今のデータを念のため残す
+    try {
+      localStorage.setItem(STORAGE_KEY + "-before-restore", JSON.stringify(data));
+    } catch (error) {
+      if (!confirm("今のデータの控えを残せませんでした（容量が足りません）。\nそれでも復元しますか？")) return;
+    }
+
+    data = restored;
+    setDataOwner(user.uid);
+    saveBackupState({ uid: user.uid, sent: jsonMap(items), lastBackupAt: Date.now() });
+    backupChoice = null;
+    saveData();   // iPhoneに保存（友達用の写しも、このあと送られる）
+    refreshAll();
+    alert("復元しました（記録" + data.records.length + "件）。\n写真は復元されません。");
+  } catch (error) {
+    console.error(error);
+    alert("復元できませんでした。通信できる場所で、もう一度お試しください。\n（iPhoneの中のデータは変わっていません）");
+  } finally {
+    backupBusy = false;
+    backupPhase = "idle";
+    renderBackupStatus();
+    renderSyncStatus();
+  }
+}
+
+// この端末の内容を、このアカウントのバックアップにする（サーバーの控えは置き換わる）
+async function adoptLocalBackup() {
+  if (!currentUser || backupBusy) return;
+  const user = currentUser;
+  const meta = backupChoice ? backupChoice.meta : null;
+  const message = meta
+    ? "サーバーのバックアップ（" + backupMetaText(meta) + "）を、この端末の内容（記録" +
+    data.records.length + "件）で置き換えます。\nサーバーのバックアップは元に戻せません。よろしいですか？"
+    : "この端末の記録（" + data.records.length + "件）を、このアカウントでバックアップします。\nこのアカウントの友達にも、この記録が見えるようになります。よろしいですか？";
+  if (!confirm(message)) return;
+
+  backupBusy = true;
+  backupPhase = "checking";
+  renderBackupStatus();
+  try {
+    // サーバーにあるものは「中身が分からない」として、送り直すか消す
+    const items = await readBackupItems(user.uid);
+    const sent = {};
+    for (const id in items) sent[id] = "?";
+    saveBackupState({ uid: user.uid, sent: sent, lastBackupAt: null });
+    setDataOwner(user.uid);
+    backupChoice = null;
+  } catch (error) {
+    console.error(error);
+    alert("うまくいきませんでした。通信できる場所で、もう一度お試しください。");
+  } finally {
+    backupBusy = false;
+    backupPhase = "idle";
+    renderBackupStatus();
+    scheduleSync();
+  }
+}
+
+backupRestoreButton.addEventListener("click", () => {
+  const meta = backupChoice ? backupChoice.meta : null;
+  const message = hasLocalData()
+    ? "この端末のデータ（記録" + data.records.length + "件）を、サーバーのバックアップ（" +
+    backupMetaText(meta) + "）で置き換えます。\n今の端末のデータは消えます（写真は消えません）。よろしいですか？"
+    : "サーバーのバックアップ（" + backupMetaText(meta) + "）から復元します。よろしいですか？";
+  if (confirm(message)) restoreFromBackup();
+});
+
+backupOverwriteButton.addEventListener("click", adoptLocalBackup);
+
+// 設定タブの「サーバーにバックアップ」の表示
+function renderBackupStatus() {
+  backupChoiceBox.hidden = true;
+  backupRestoreButton.hidden = true;
+  backupOverwriteButton.hidden = true;
+
+  if (!fbAuth || !currentUser) {
+    backupStatus.textContent = "未ログイン";
+    backupLast.textContent = "—";
+    backupChoiceText.textContent = "バックアップするには、友達タブでログインしてください。";
+    backupChoiceBox.hidden = false;
+    return;
+  }
+
+  const state = loadBackupState(currentUser.uid);
+  backupLast.textContent = state.lastBackupAt ? formatDateTime(new Date(state.lastBackupAt)) : "—";
+
+  if (backupChoice) {
+    const meta = backupChoice.meta;
+    let text;
+    if (backupChoice.type === "restore") {
+      text = "サーバーにバックアップがあります。復元できます。";
+    } else if (backupChoice.type === "conflict") {
+      text = "この端末とサーバーの両方にデータがあり、内容が違います。どちらを残すか選んでください。それまでバックアップを止めています。";
+    } else {
+      text = "この端末の記録は、別のアカウントでバックアップされています。そのため、このアカウントへのバックアップと友達への共有を止めています。";
+    }
+    if (meta) text += "\nサーバーのバックアップ：" + backupMetaText(meta);
+    backupStatus.textContent = "一時停止中";
+    backupChoiceText.textContent = text;
+    backupChoiceBox.hidden = false;
+    backupRestoreButton.hidden = !meta;
+    backupOverwriteButton.hidden = !hasLocalData();
+    return;
+  }
+
+  if (backupPhase === "checking") {
+    backupStatus.textContent = "確認中…";
+    return;
+  }
+  if (backupPhase === "sending") {
+    backupStatus.textContent = "送信中…";
+    return;
+  }
+  if (state.sent === null || dataOwner() !== currentUser.uid) {
+    backupStatus.textContent = backupPhase === "error" ? "通信できると始めます" : "準備中…";
+    return;
+  }
+
+  const items = buildBackupItems();
+  let waiting = 0;
+  for (const id in items) {
+    if (state.sent[id] !== items[id].json) waiting++;
+  }
+  for (const id in state.sent) {
+    if (!(id in items)) waiting++;
+  }
+  backupStatus.textContent = waiting === 0
+    ? "記録" + data.records.length + "件（送信済み）"
+    : "あと" + waiting + "件（通信できると送ります）";
+}
 
 initFirebase();
